@@ -17,3 +17,11 @@
   3. 入力ポート候補は `portType == .usbAudio` のみに限定し、`.builtInMic` / `.headsetMic` / `.lineIn` 等を完全に除外する。さらに `setPreferredInput` 適用後の `currentRoute.inputs` もすべて `.usbAudio` であることを検証し、一致しない場合は即座にエンジン停止・セッション非アクティブ化を行う。
   4. 複数のUSB機器や汎用UVC+UAC変換アダプタ（例: 映像側 `"USB Video"` / 音声側 `"USB Digital Audio"`）に対応するため、USBロケーションID・デバイス名・メーカー名の優先スコアで対応ポートを特定し、単一接続の汎用キャプチャデバイスもApple製ヘッドセットや単体USBマイクを除外した上で自動選択する。
   5. `inputNode.inputFormat(forBus: 0)` の `sampleRate > 0` かつ `channelCount > 0` を確認し、有効なHDMIオーディオレート信号があるときのみ `AVAudioEngine` を稼働させる。
+
+## 3. TestFlight / App Store Connect 配布対応
+
+- **決定**:
+  - `Package.swift` に `bundleVersion: "1"` を明示し、プレースホルダアイコン（`.placeholder(icon: .tv)`）を `Sources/Assets.xcassets/AppIcon.appiconset` の透過なし 1024×1024 sRGB PNG（`appIcon: .asset("AppIcon")`）へ置き換える。
+  - 外部テスター審査（Guideline 5.1.1）を通過できるよう、`.camera` / `.microphone` の `purposeString` にUVC HDMI映像表示・HDMI音声再生用途である旨を具体的に記載する。
+  - `Info.plist`（`additionalInfoPlistContentFilePath`）を追加し、`ITSAppUsesNonExemptEncryption = false`（TestFlightアップロード毎の暗号化コンプライアンス確認省略）および `NSCameraUseExternalDeviceType = true`（Mac Catalystでの外部UVCデバイス認識）を設定する。
+  - `teamIdentifier` はリポジトリに個人/組織固有IDをハードコードせず、Xcode の Signing 設定または `DEVELOPMENT_TEAM` 引数で注入できる構成とする。

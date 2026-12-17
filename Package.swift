@@ -19,7 +19,8 @@ let package = Package(
             targets: ["App"],
             bundleIdentifier: "tools.ars.display",
             displayVersion: "1.0",
-            appIcon: .placeholder(icon: .tv),
+            bundleVersion: "1",
+            appIcon: .asset("AppIcon"),
             supportedDeviceFamilies: [
                 .pad
             ],
@@ -30,10 +31,11 @@ let package = Package(
                 .portraitUpsideDown
             ],
             capabilities: [
-                .camera(purposeString: "Video Input"),
-                .microphone(purposeString: "Audio Input")
+                .camera(purposeString: "Connects to an external UVC HDMI capture device to display its video signal on screen."),
+                .microphone(purposeString: "Captures the HDMI audio stream from the connected UVC capture device for speaker playback.")
             ],
-            appCategory: .productivity
+            appCategory: .productivity,
+            additionalInfoPlistContentFilePath: "Info.plist"
         )
     ],
     targets: [
