@@ -26,11 +26,22 @@
   - `Info.plist`（`additionalInfoPlistContentFilePath`）を追加し、`ITSAppUsesNonExemptEncryption = false`（TestFlightアップロード毎の暗号化コンプライアンス確認省略）および `NSCameraUseExternalDeviceType = true`（Mac Catalystでの外部UVCデバイス認識）を設定する。
   - `teamIdentifier` はリポジトリに個人/組織固有IDをハードコードせず、Xcode の Signing 設定または `DEVELOPMENT_TEAM` 引数で注入できる構成とする。
 
-## 4. TestFlight 自動ビルド・自動アップロード構成
+## 4. 開発と配布のライフサイクル分離・TestFlight 自動配布設計
 
 - **決定**:
-  - `scripts/testflight.sh` と `.github/workflows/testflight.yml` を追加し、ローカルのワンコマンド実行および GitHub Actions（`develop`/`main` へのコード push・Release・手動実行）から TestFlight への自動アップロードを行える構成とする。
-- **理由と技術的検証結果**:
-  - **`.swiftpm` ワークスペース拡張子制約への対応**: `AppleProductTypes` を使用するパッケージは、実ディレクトリ名が `.swiftpm` で終わらない場合（通常の `git clone` による `Display/` や Git worktree、シンボリックリンクを含む）に `xcodebuild` がワークスペースとして認識しない。そのため GitHub Actions では `actions/checkout` の `path: Display.swiftpm` を指定し、`scripts/testflight.sh` でも非 `.swiftpm` ディレクトリからの実行時は一時 `Display.swiftpm` 実ディレクトリへ自動ステージングする。
-  - **ビルド番号の自動単調増加**: `Package.swift` は Swift Playgrounds により自動再生成されるため手動書き換えを避け、`xcodebuild archive` 実行時に UTC タイムスタンプ（`YYYYMMDDHHMMSS`）を `CURRENT_PROJECT_VERSION` として注入し、`ExportOptions.plist` の `manageAppVersionAndBuildNumber = true` と併用して重複エラーを防止する。
-  - **証明書管理レスの Cloud-Managed 署名**: iOS ビルドでは `.camera` / `.microphone` が `Info.plist` キーのみで追加 Entitlement を要しないため、`archive` 時は `CODE_SIGNING_ALLOWED=NO` とし、`-exportArchive` 時に `signingStyle = automatic` + `-allowProvisioningUpdates`（および CI では App Store Connect API キー `-authenticationKey*`）で Cloud-Managed Distribution 証明書とプロビジョニングプロファイルを自動取得・署名してアップロードする。Mac Catalyst ビルド時は App Sandbox 等の `.xcent` 生成のため `archive` 時から自動署名を有効化する。
+  1. **ブランチ・イベント別の厳格なライフサイクル分離**:
+     - Pull Request および `develop` への push は `.github/workflows/ci.yml`（`scripts/verify.sh`）によるビルド・設定検証・単体テスト専用とし、App Store Connect 認証情報へのアクセス自体を持たせずアップロードを禁止する。
+     - `release` ブランチへの push のみで TestFlight 内部配布（`--mode internal`、`testFlightInternalTestingOnly = true`）を実行する。
+     - GitHub Release（`published`、非プレリリース）公開時は、`release` ブランチ上のコミットであることを検証した上で外部テスト準備ビルド（`--mode external-prep`、`testFlightInternalTestingOnly = false`）を App Store Connect に登録する。外部テスターグループ配信・ベータApp審査提出・App Store公開は App Store Connect 上の明示的な手動操作に限定する。
+     - 手動実行（`workflow_dispatch` およびローカル `scripts/testflight.sh`）のデフォルトは `dry-run` とし、実配布は `release` ブランチのみ許可する。
+  2. **ローカル完結かつ責務分離されたスクリプト構成**:
+     - `scripts/lib.sh`（共通処理）、`scripts/verify.sh`（設定整合性検証・単体テスト・署名なしビルド）、`scripts/archive.sh`（採番・アーカイブ生成・成果物検査）、`scripts/distribute.sh`（ブランチ制約・認証厳格検査・重複防止・署名・アップロード）、`scripts/testflight.sh`（オーケストレータ）に分離し、GitHub Actions はこれらを薄く呼び出すのみとする。
+  3. **認証情報不足時のフェイルファスト**:
+     - 配布モード時に `APPLE_TEAM_ID` や App Store Connect 認証情報が未設定・不正な場合、`dry-run` へフォールバックせずビルド前に非ゼロ終了コードで即座に失敗させる。
+  4. **決定論的ビルド番号と二重配布防止**:
+     - コミット数と配布チャネルに基づく決定論的ビルド番号（`<commit数>.1`＝内部配布、`<commit数>.2`＝外部テスト準備）を `CURRENT_PROJECT_VERSION` に注入し、`ExportOptions.plist` の `manageAppVersionAndBuildNumber = false` と組み合わせることで勝手な再採番による重複アップロードを防ぐ。さらに API キー利用時はビルド前に App Store Connect API（`/v1/builds`）を照会し、ローカル実行時も `.build/upload-ledger.tsv` で重複配布を防止する。
+  5. **Xcode 自動生成 `Package.swift` との整合性維持**:
+     - `Package.swift` をスクリプトから書き換えない。また `AppleProductTypes` パッケージに `Sources/Assets.xcassets` と `.testTarget` を同居させるとリソースバンドル解決不整合が起きるため、リポジトリの `Package.swift` はアプリ製品定義のみを保ち、`verify.sh` が一時ステージング `.swiftpm` 上で `Tests/Tests.swift` を実行するとともに、Xcode の GUI 操作で `appIcon`・`additionalInfoPlistContentFilePath`・`purposeString` が欠落していないかを毎回自動検査する。
+  6. **GitHub Actions の実行コスト配慮と CI 基盤の選定指針**:
+     - ドキュメント変更（`**.md`）の除外、PR / `develop` での `cancel-in-progress: true` と `fetch-depth: 1`、配布前の高速プリフライト検証、アーカイブ時の重複 iOS ビルド省略により macOS ランナー消費時間を最小化する。
+     - 本プロジェクトは最新 SDK（`iOS 26.0` / `Swift 6.3` / Xcode 27）を使用し開発環境もローカル Mac（Disco）上にあるため、GitHub Actions ホストランナーの Xcode 対応遅延や macOS 課金単価（Linux の10倍）を踏まえると、実運用上は「ローカルの `./scripts/testflight.sh` 直接実行（または Xcode Cloud の併用）」が最も簡潔・低コストであり、GitHub Actions ワークフローはオプションの自動化レイヤーとして位置付ける。

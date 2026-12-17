@@ -1,10 +1,9 @@
-name: Deploy to TestFlight
+name: Release & TestFlight
 
 on:
   push:
     branches:
-      - develop
-      - main
+      - release
     paths-ignore:
       - "**.md"
   release:
@@ -12,41 +11,109 @@ on:
       - published
   workflow_dispatch:
     inputs:
+      mode:
+        description: "Execution mode (actual distribution requires 'release' branch)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - verify-only
+          - internal
+          - external-prep
       platform:
-        description: "Target platform (ios, maccatalyst, or all)"
-        required: false
+        description: "Target platform"
+        required: true
         default: "ios"
         type: choice
         options:
           - ios
           - maccatalyst
           - all
-      internal_only:
-        description: "Restrict build to internal TestFlight testers only"
+      build_number:
+        description: "Optional explicit CFBundleVersion override (leave empty for automatic)"
         required: false
-        default: false
-        type: boolean
-      dry_run:
-        description: "Archive only without uploading to App Store Connect"
-        required: false
-        default: false
-        type: boolean
+        default: ""
+        type: string
+
+permissions:
+  contents: read
 
 concurrency:
-  group: testflight-${{ github.ref }}
+  group: release-testflight-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  testflight:
-    name: Archive & Upload to TestFlight
+  release:
+    name: Release Pipeline
+    if: ${{ github.event_name != 'release' || !github.event.release.prerelease }}
     # Set repository variable TESTFLIGHT_RUNNER="self-hosted" if running on a local Mac with Xcode 27+
     runs-on: ${{ vars.TESTFLIGHT_RUNNER || 'macos-latest' }}
     timeout-minutes: 30
     steps:
-      - name: Checkout Display.swiftpm
+      - name: Determine execution mode & enforce branch policy
+        id: policy
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          MODE=""
+          SKIP_IF_EXISTS="false"
+          MARKETING_VERSION=""
+
+          case "${EVENT_NAME}" in
+            push)
+              if [[ "${GITHUB_REF_FULL}" != "refs/heads/release" ]]; then
+                echo "::error::Automatic push distribution is only permitted on refs/heads/release (got ${GITHUB_REF_FULL})."
+                exit 1
+              fi
+              MODE="internal"
+              ;;
+            release)
+              MODE="external-prep"
+              SKIP_IF_EXISTS="true"
+              if [[ "${RELEASE_TAG}" =~ ^v?[0-9]+(\.[0-9]+){1,2}$ ]]; then
+                MARKETING_VERSION="${RELEASE_TAG#v}"
+              fi
+              ;;
+            workflow_dispatch)
+              MODE="${INPUT_MODE:-dry-run}"
+              if [[ "${MODE}" == "internal" || "${MODE}" == "external-prep" ]]; then
+                if [[ "${GITHUB_REF_FULL}" != "refs/heads/release" ]]; then
+                  echo "::error::Manual TestFlight distribution ('${MODE}') is restricted to the 'release' branch (current ref: ${GITHUB_REF_FULL})."
+                  exit 1
+                fi
+              fi
+              ;;
+            *)
+              echo "::error::Unsupported event '${EVENT_NAME}'."
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "mode=${MODE}"
+            echo "platform=${INPUT_PLATFORM:-ios}"
+            echo "build_number=${INPUT_BUILD_NUMBER:-}"
+            echo "marketing_version=${MARKETING_VERSION}"
+            echo "skip_if_exists=${SKIP_IF_EXISTS}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout Display.swiftpm (full history for deterministic build number)
         uses: actions/checkout@v4
         with:
           path: Display.swiftpm
+          fetch-depth: 0
+
+      - name: Fetch release branch ref for release-tag ancestry check
+        if: ${{ github.event_name == 'release' }}
+        working-directory: Display.swiftpm
+        run: git fetch --no-tags origin release:refs/remotes/origin/release
 
       - name: Select Xcode
         if: ${{ vars.XCODE_DEVELOPER_DIR != '' }}
@@ -55,22 +122,29 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      - name: Archive & Upload to TestFlight
+      - name: Run Release / TestFlight pipeline
         working-directory: Display.swiftpm
         env:
+          CI: "true"
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          MODE: ${{ steps.policy.outputs.mode }}
+          PLATFORM: ${{ steps.policy.outputs.platform }}
+          BUILD_NUMBER_IN: ${{ steps.policy.outputs.build_number }}
+          MARKETING_VERSION_IN: ${{ steps.policy.outputs.marketing_version }}
+          SKIP_IF_EXISTS: ${{ steps.policy.outputs.skip_if_exists }}
         run: |
-          ARGS=(--platform "${{ inputs.platform || 'ios' }}")
-          if [[ "${{ inputs.internal_only }}" == "true" ]]; then
-            ARGS+=(--internal-only)
+          set -euo pipefail
+          ARGS=(--mode "${MODE}" --platform "${PLATFORM}")
+          if [[ -n "${BUILD_NUMBER_IN}" ]]; then
+            ARGS+=(--build-number "${BUILD_NUMBER_IN}")
           fi
-          if [[ "${{ inputs.dry_run }}" == "true" || -z "${APPLE_TEAM_ID}" || -z "${ASC_KEY_ID}" ]]; then
-            if [[ "${{ inputs.dry_run }}" != "true" ]]; then
-              echo "::notice::App Store Connect secrets are not configured yet; running --dry-run archive verification."
-            fi
-            ARGS+=(--dry-run)
+          if [[ -n "${MARKETING_VERSION_IN}" ]]; then
+            ARGS+=(--marketing-version "${MARKETING_VERSION_IN}")
+          fi
+          if [[ "${SKIP_IF_EXISTS}" == "true" ]]; then
+            ARGS+=(--skip-if-exists)
           fi
           zsh ./scripts/testflight.sh "${ARGS[@]}"

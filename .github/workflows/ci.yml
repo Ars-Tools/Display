@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - release
+    paths-ignore:
+      - "**.md"
+  push:
+    branches:
+      - develop
+    paths-ignore:
+      - "**.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build & Test (No Upload)
+    # Set repository variable TESTFLIGHT_RUNNER="self-hosted" if running on a local Mac with Xcode 27+
+    runs-on: ${{ vars.TESTFLIGHT_RUNNER || 'macos-latest' }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Display.swiftpm
+        uses: actions/checkout@v4
+        with:
+          path: Display.swiftpm
+          fetch-depth: 1
+
+      - name: Select Xcode
+        if: ${{ vars.XCODE_DEVELOPER_DIR != '' }}
+        run: echo "DEVELOPER_DIR=${{ vars.XCODE_DEVELOPER_DIR }}" >> "$GITHUB_ENV"
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Verify configuration, unit tests, and iOS build
+        working-directory: Display.swiftpm
+        run: zsh ./scripts/verify.sh

@@ -1,48 +1,58 @@
 #!/bin/zsh
+# Unified orchestrator for local and CI execution.
+# Default mode is 'dry-run' so accidental invocation never uploads to App Store Connect.
+
 set -euo pipefail
+
+SCRIPT_DIR="${0:A:h}"
+source "${SCRIPT_DIR}/lib.sh"
+load_local_env
 
 usage() {
   cat <<'EOF'
 Usage: ./scripts/testflight.sh [options]
 
-Automates building, archiving, signing, and uploading Display.swiftpm to TestFlight.
+Orchestrates verification, archiving, signing, and TestFlight distribution.
+Defaults to '--mode dry-run' so accidental execution never uploads to App Store Connect.
+
+Modes (--mode):
+  dry-run         Verify config + unit tests + build unsigned archive + validate Info.plist (default)
+  verify-only     Run config checks, unit tests, and unsigned iOS build check only
+  internal        Verify + archive + sign + upload internal-only build (restricted to 'release' branch)
+  external-prep   Verify + archive + sign + upload external-eligible build (restricted to 'release' branch;
+                  does NOT auto-submit to External Beta Review or App Store)
 
 Options:
-  --platform <ios|maccatalyst|all>  Target platform (default: ios)
-  --build-number <number>           Explicit CFBundleVersion (default: UTC YYYYMMDDHHMMSS)
-  --marketing-version <version>     Override CFBundleShortVersionString
-  --internal-only                   Restrict build to TestFlight internal testers only
-  --dry-run                         Build unsigned archive and verify Info.plist without uploading
-  -h, --help                        Show this help message
-
-Environment variables (may also be placed in .env.local):
-  APPLE_TEAM_ID   10-character Apple Developer Team ID (required unless --dry-run)
-  ASC_KEY_ID      App Store Connect API Key ID (optional locally if Xcode is signed in; required in CI)
-  ASC_ISSUER_ID   App Store Connect API Issuer ID (required when ASC_KEY_ID is set)
-  ASC_KEY_PATH    Path to AuthKey_<KEY_ID>.p8 file (or provide ASC_KEY_P8)
-  ASC_KEY_P8      Raw PEM or base64-encoded contents of AuthKey_<KEY_ID>.p8
-  SIGN_ARCHIVE    yes|no|auto (default: auto; uses unsigned archive + cloud export signing on iOS)
+  --mode <dry-run|verify-only|internal|external-prep>  Execution mode (default: dry-run)
+  --platform <ios|maccatalyst|all>                     Target platform (default: ios)
+  --build-number <number>                              Explicit CFBundleVersion override
+  --marketing-version <version>                        Explicit CFBundleShortVersionString override
+  --skip-tests                                         Skip unit tests during verification
+  --skip-if-exists                                     Skip upload cleanly if build number already exists
+  --allow-non-release-branch                           Local-only override for branch guard (rejected in CI)
+  --dry-run                                            Alias for --mode dry-run
+  -h, --help                                           Show this help message
 EOF
 }
 
-SCRIPT_DIR="${0:A:h}"
-REPO_ROOT="${SCRIPT_DIR:h}"
-
-if [[ -f "${REPO_ROOT}/.env.local" ]]; then
-  set -a
-  source "${REPO_ROOT}/.env.local"
-  set +a
-fi
-
+MODE="${MODE:-dry-run}"
 PLATFORM="${PLATFORM:-ios}"
-BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
+BUILD_NUMBER="${BUILD_NUMBER:-}"
 MARKETING_VERSION="${MARKETING_VERSION:-}"
-INTERNAL_ONLY="${INTERNAL_ONLY:-false}"
-DRY_RUN="false"
-SIGN_ARCHIVE="${SIGN_ARCHIVE:-auto}"
+SKIP_TESTS="false"
+SKIP_IF_EXISTS="false"
+ALLOW_NON_RELEASE_BRANCH="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --mode)
+      MODE="${2:?Missing value for --mode}"
+      shift 2
+      ;;
+    --dry-run)
+      MODE="dry-run"
+      shift
+      ;;
     --platform)
       PLATFORM="${2:?Missing value for --platform}"
       shift 2
@@ -55,12 +65,16 @@ while [[ $# -gt 0 ]]; do
       MARKETING_VERSION="${2:?Missing value for --marketing-version}"
       shift 2
       ;;
-    --internal-only)
-      INTERNAL_ONLY="true"
+    --skip-tests)
+      SKIP_TESTS="true"
       shift
       ;;
-    --dry-run)
-      DRY_RUN="true"
+    --skip-if-exists)
+      SKIP_IF_EXISTS="true"
+      shift
+      ;;
+    --allow-non-release-branch)
+      ALLOW_NON_RELEASE_BRANCH="true"
       shift
       ;;
     -h|--help)
@@ -68,220 +82,123 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "Unknown option: $1" >&2
+      log_error "Unknown option: $1"
       usage >&2
       exit 1
       ;;
   esac
 done
 
-if [[ ! "${BUILD_NUMBER}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
-  echo "Error: BUILD_NUMBER (${BUILD_NUMBER}) must contain 1-3 dot-separated integers." >&2
-  exit 1
+case "${MODE}" in
+  verify-only)
+    typeset -a verify_args=()
+    if [[ "${SKIP_TESTS}" == "true" ]]; then
+      verify_args+=(--skip-tests)
+    fi
+    exec zsh "${SCRIPT_DIR}/verify.sh" "${verify_args[@]}"
+    ;;
+  dry-run|internal|external-prep)
+    ;;
+  *)
+    log_error "Invalid --mode '${MODE}' (expected dry-run, verify-only, internal, or external-prep)."
+    exit 1
+    ;;
+esac
+
+typeset -a PLATFORMS=()
+case "${PLATFORM}" in
+  ios)
+    PLATFORMS=(ios)
+    ;;
+  maccatalyst)
+    PLATFORMS=(maccatalyst)
+    ;;
+  all)
+    PLATFORMS=(ios maccatalyst)
+    ;;
+  *)
+    log_error "Invalid --platform '${PLATFORM}' (expected ios, maccatalyst, or all)."
+    exit 1
+    ;;
+esac
+
+typeset -a COMMON_VERSION_ARGS=()
+if [[ -n "${BUILD_NUMBER}" ]]; then
+  COMMON_VERSION_ARGS+=(--build-number "${BUILD_NUMBER}")
+fi
+if [[ -n "${MARKETING_VERSION}" ]]; then
+  COMMON_VERSION_ARGS+=(--marketing-version "${MARKETING_VERSION}")
 fi
 
-if [[ "${DRY_RUN}" != "true" && -z "${APPLE_TEAM_ID:-}" ]]; then
-  echo "Error: APPLE_TEAM_ID is required (set env var or add APPLE_TEAM_ID=... to .env.local)." >&2
-  exit 1
+typeset -a DIST_EXTRA_ARGS=()
+if [[ "${SKIP_IF_EXISTS}" == "true" ]]; then
+  DIST_EXTRA_ARGS+=(--skip-if-exists)
+fi
+if [[ "${ALLOW_NON_RELEASE_BRANCH}" == "true" ]]; then
+  DIST_EXTRA_ARGS+=(--allow-non-release-branch)
 fi
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/display-testflight.XXXXXX")"
+# Fail fast BEFORE compiling if distribution is requested without release branch or valid credentials!
+typeset -a TARGET_PLATFORMS=()
+if [[ "${MODE}" == "internal" || "${MODE}" == "external-prep" ]]; then
+  for p in "${PLATFORMS[@]}"; do
+    # Capture preflight output to detect if --skip-if-exists determined the build is already uploaded
+    PREFLIGHT_OUT="$(zsh "${SCRIPT_DIR}/distribute.sh" \
+      --preflight-only \
+      --channel "${MODE}" \
+      --platform "${p}" \
+      "${COMMON_VERSION_ARGS[@]}" \
+      "${DIST_EXTRA_ARGS[@]}")"
+    printf '%s\n' "${PREFLIGHT_OUT}"
+    if [[ "${PREFLIGHT_OUT}" == *"skipping duplicate upload"* ]]; then
+      continue
+    fi
+    TARGET_PLATFORMS+=("${p}")
+  done
+  if [[ ${#TARGET_PLATFORMS[@]} -eq 0 ]]; then
+    log_info "All requested platform builds already exist; nothing to upload."
+    exit 0
+  fi
+else
+  TARGET_PLATFORMS=("${PLATFORMS[@]}")
+fi
+
+# Run verification (config + unit tests; skip redundant generic iOS build since archive.sh builds Release next)
+typeset -a VERIFY_ARGS=(--skip-ios-build)
+if [[ "${SKIP_TESTS}" == "true" ]]; then
+  VERIFY_ARGS+=(--skip-tests)
+fi
+zsh "${SCRIPT_DIR}/verify.sh" "${VERIFY_ARGS[@]}"
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/display-orchestrator.XXXXXX")"
 cleanup() {
   rm -rf "${WORK_DIR}"
 }
 trap cleanup EXIT INT TERM
 
-# xcodebuild requires a real directory (not a symlink) whose name ends with .swiftpm
-if [[ "${REPO_ROOT:t}" == *.swiftpm ]]; then
-  WORKSPACE_PATH="${REPO_ROOT}"
-else
-  WORKSPACE_PATH="${WORK_DIR}/Display.swiftpm"
-  mkdir -p "${WORKSPACE_PATH}"
-  rsync -a \
-    --exclude='.git' \
-    --exclude='.build' \
-    --exclude='build' \
-    --exclude='DerivedData' \
-    --exclude='*.xcarchive' \
-    --exclude='.env.local' \
-    --exclude='*.p8' \
-    "${REPO_ROOT}/" "${WORKSPACE_PATH}/"
-fi
-
-typeset -a AUTH_FLAGS=()
-if [[ "${DRY_RUN}" != "true" && -n "${ASC_KEY_ID:-}" ]]; then
-  if [[ -z "${ASC_ISSUER_ID:-}" ]]; then
-    echo "Error: ASC_ISSUER_ID is required when ASC_KEY_ID is set." >&2
-    exit 1
-  fi
-  KEY_FILE="${ASC_KEY_PATH:-}"
-  if [[ -z "${KEY_FILE}" ]]; then
-    if [[ -z "${ASC_KEY_P8:-}" ]]; then
-      echo "Error: Either ASC_KEY_PATH or ASC_KEY_P8 must be provided when ASC_KEY_ID is set." >&2
-      exit 1
-    fi
-    KEY_FILE="${WORK_DIR}/AuthKey_${ASC_KEY_ID}.p8"
-    if [[ "${ASC_KEY_P8}" == *"BEGIN PRIVATE KEY"* ]]; then
-      printf '%s\n' "${ASC_KEY_P8}" > "${KEY_FILE}"
-    else
-      printf '%s' "${ASC_KEY_P8}" | base64 -d > "${KEY_FILE}"
-    fi
-    chmod 600 "${KEY_FILE}"
-  elif [[ ! -f "${KEY_FILE}" ]]; then
-    echo "Error: ASC_KEY_PATH does not exist: ${KEY_FILE}" >&2
-    exit 1
-  fi
-  AUTH_FLAGS=(
-    -authenticationKeyPath "${KEY_FILE}"
-    -authenticationKeyID "${ASC_KEY_ID}"
-    -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+for p in "${TARGET_PLATFORMS[@]}"; do
+  ARCHIVE_OUT="${WORK_DIR}/Display-${p}.xcarchive"
+  typeset -a ARCHIVE_ARGS=(
+    --archive-path "${ARCHIVE_OUT}"
+    --platform "${p}"
+    --channel "${MODE}"
+    "${COMMON_VERSION_ARGS[@]}"
   )
+  # Mac Catalyst requires archive-time signing to embed App Sandbox / Camera / Audio Input entitlements
+  if [[ "${MODE}" != "dry-run" && "${p}" == "maccatalyst" ]]; then
+    ARCHIVE_ARGS+=(--sign-archive)
+  fi
+
+  zsh "${SCRIPT_DIR}/archive.sh" "${ARCHIVE_ARGS[@]}"
+
+  if [[ "${MODE}" == "internal" || "${MODE}" == "external-prep" ]]; then
+    SKIP_ASC_API_PREFLIGHT=true zsh "${SCRIPT_DIR}/distribute.sh" \
+      --channel "${MODE}" \
+      --archive-path "${ARCHIVE_OUT}" \
+      "${DIST_EXTRA_ARGS[@]}"
+  fi
+done
+
+if [[ "${MODE}" == "dry-run" ]]; then
+  log_info "Dry run completed successfully (no upload performed)."
 fi
-
-typeset -a EXTRA_XCODEBUILD_FLAGS=()
-if [[ -n "${DERIVED_DATA_PATH:-}" ]]; then
-  EXTRA_XCODEBUILD_FLAGS+=(-derivedDataPath "${DERIVED_DATA_PATH}")
-fi
-if [[ -n "${CLONED_SOURCE_PACKAGES_DIR:-}" ]]; then
-  EXTRA_XCODEBUILD_FLAGS+=(-clonedSourcePackagesDirPath "${CLONED_SOURCE_PACKAGES_DIR}")
-fi
-if [[ -n "${XCODEBUILD_EXTRA_FLAGS:-}" ]]; then
-  EXTRA_XCODEBUILD_FLAGS+=(${=XCODEBUILD_EXTRA_FLAGS})
-fi
-
-deploy_platform() {
-  local target_platform="$1"
-  local destination=""
-  local app_plist_rel=""
-  local should_sign_archive="false"
-
-  case "${target_platform}" in
-    ios)
-      destination="generic/platform=iOS"
-      app_plist_rel="Products/Applications/Display.app/Info.plist"
-      if [[ "${SIGN_ARCHIVE}" == "yes" ]]; then
-        should_sign_archive="true"
-      fi
-      ;;
-    maccatalyst)
-      destination="generic/platform=macOS,variant=Mac Catalyst"
-      app_plist_rel="Products/Applications/Display.app/Contents/Info.plist"
-      if [[ "${SIGN_ARCHIVE}" != "no" ]]; then
-        should_sign_archive="true"
-      fi
-      ;;
-    *)
-      echo "Error: Unsupported platform '${target_platform}' (expected ios or maccatalyst)." >&2
-      exit 1
-      ;;
-  esac
-
-  local archive_path="${WORK_DIR}/Display-${target_platform}.xcarchive"
-  local export_path="${WORK_DIR}/Export-${target_platform}"
-  local export_plist="${WORK_DIR}/ExportOptions-${target_platform}.plist"
-
-  typeset -a build_settings=(
-    "CURRENT_PROJECT_VERSION=${BUILD_NUMBER}"
-  )
-  if [[ -n "${MARKETING_VERSION}" ]]; then
-    build_settings+=("MARKETING_VERSION=${MARKETING_VERSION}")
-  fi
-  if [[ -n "${OTHER_SWIFT_FLAGS_OVERRIDE:-}" ]]; then
-    build_settings+=("OTHER_SWIFT_FLAGS=${OTHER_SWIFT_FLAGS_OVERRIDE}")
-  fi
-
-  typeset -a archive_signing_args=()
-  if [[ "${DRY_RUN}" == "true" || "${should_sign_archive}" == "false" ]]; then
-    build_settings+=("CODE_SIGNING_ALLOWED=NO")
-  else
-    build_settings+=(
-      "DEVELOPMENT_TEAM=${APPLE_TEAM_ID}"
-      "CODE_SIGN_STYLE=Automatic"
-    )
-    archive_signing_args=(-allowProvisioningUpdates "${AUTH_FLAGS[@]}")
-  fi
-
-  echo "==> Archiving Display (${target_platform}, build ${BUILD_NUMBER})..."
-  xcodebuild archive \
-    -workspace "${WORKSPACE_PATH}" \
-    -scheme Display \
-    -destination "${destination}" \
-    -archivePath "${archive_path}" \
-    "${archive_signing_args[@]}" \
-    "${EXTRA_XCODEBUILD_FLAGS[@]}" \
-    "${build_settings[@]}"
-
-  local app_plist="${archive_path}/${app_plist_rel}"
-  if [[ ! -f "${app_plist}" ]]; then
-    echo "Error: Expected Info.plist not found at ${app_plist}" >&2
-    exit 1
-  fi
-
-  local bundle_id
-  local bundle_version
-  local non_exempt
-  bundle_id="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${app_plist}")"
-  bundle_version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${app_plist}")"
-  non_exempt="$(/usr/libexec/PlistBuddy -c "Print :ITSAppUsesNonExemptEncryption" "${app_plist}")"
-  echo "==> Verified archive: ${bundle_id} (build ${bundle_version}, ITSAppUsesNonExemptEncryption=${non_exempt})"
-
-  if [[ "${DRY_RUN}" == "true" ]]; then
-    echo "==> Dry run succeeded for ${target_platform} (upload skipped)."
-    return 0
-  fi
-
-  local internal_xml="<false/>"
-  if [[ "${INTERNAL_ONLY}" == "true" ]]; then
-    internal_xml="<true/>"
-  fi
-
-  cat <<EOF > "${export_plist}"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>method</key>
-	<string>app-store-connect</string>
-	<key>destination</key>
-	<string>upload</string>
-	<key>signingStyle</key>
-	<string>automatic</string>
-	<key>teamID</key>
-	<string>${APPLE_TEAM_ID}</string>
-	<key>manageAppVersionAndBuildNumber</key>
-	<true/>
-	<key>uploadSymbols</key>
-	<true/>
-	<key>testFlightInternalTestingOnly</key>
-	${internal_xml}
-</dict>
-</plist>
-EOF
-
-  echo "==> Exporting & uploading ${target_platform} archive to App Store Connect / TestFlight..."
-  xcodebuild -exportArchive \
-    -archivePath "${archive_path}" \
-    -exportOptionsPlist "${export_plist}" \
-    -exportPath "${export_path}" \
-    -allowProvisioningUpdates \
-    "${AUTH_FLAGS[@]}"
-
-  echo "==> Uploaded Display (${target_platform}, build ${BUILD_NUMBER}) to TestFlight."
-}
-
-case "${PLATFORM}" in
-  ios)
-    deploy_platform ios
-    ;;
-  maccatalyst)
-    deploy_platform maccatalyst
-    ;;
-  all)
-    deploy_platform ios
-    deploy_platform maccatalyst
-    ;;
-  *)
-    echo "Error: Invalid --platform '${PLATFORM}' (expected ios, maccatalyst, or all)." >&2
-    exit 1
-    ;;
-esac
