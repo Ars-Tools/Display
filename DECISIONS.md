@@ -40,8 +40,9 @@
      - 配布モード時に `APPLE_TEAM_ID` や App Store Connect 認証情報が未設定・不正な場合、`dry-run` へフォールバックせずビルド前に非ゼロ終了コードで即座に失敗させる。
   4. **決定論的ビルド番号と二重配布防止**:
      - コミット数と配布チャネルに基づく決定論的ビルド番号（`<commit数>.1`＝内部配布、`<commit数>.2`＝外部テスト準備）を `CURRENT_PROJECT_VERSION` に注入し、`ExportOptions.plist` の `manageAppVersionAndBuildNumber = false` と組み合わせることで勝手な再採番による重複アップロードを防ぐ。さらに API キー利用時はビルド前に App Store Connect API（`/v1/builds`）を照会し、ローカル実行時も `.build/upload-ledger.tsv` で重複配布を防止する。
-  5. **Xcode 自動生成 `Package.swift` との整合性維持**:
-     - `Package.swift` をスクリプトから書き換えない。また `AppleProductTypes` パッケージに `Sources/Assets.xcassets` と `.testTarget` を同居させるとリソースバンドル解決不整合が起きるため、リポジトリの `Package.swift` はアプリ製品定義のみを保ち、`verify.sh` が一時ステージング `.swiftpm` 上で `Tests/Tests.swift` を実行するとともに、Xcode の GUI 操作で `appIcon`・`additionalInfoPlistContentFilePath`・`purposeString` が欠落していないかを毎回自動検査する。
+  5. **`swift test` と Xcode（`AppleProductTypes`）の両立および `Package.swift` 整合性維持**:
+     - 標準の SwiftPM CLI（`swift test`）の `ManifestAPI` には Xcode 専用の `AppleProductTypes` モジュールが含まれないため、`Package.swift` を `#if canImport(AppleProductTypes)` で分岐し、Xcode / `xcodebuild` 時は `.iOSApplication`、SwiftPM CLI 時は `Assets.xcassets` を除外した `App` ターゲット＋`AppTests` ターゲットとして解決させる。あわせて `Sources/App.swift` の UIKit / `AVAudioSession` 依存部を `#if canImport(UIKit)` で分離し、ポート選択純粋ロジック（`Audio.selectPortIndex`）を macOS 上の `swift test` で直接単体テスト可能にする。
+     - Xcode GUI 操作による `Package.swift` 上書きで `#if canImport(AppleProductTypes)`・`appIcon`・`additionalInfoPlistContentFilePath`・`purposeString` が欠落していないかを `scripts/verify.sh` で毎回自動検査し、Xcode が自動生成する `.swiftpm/` 配下のメタデータ（サムネイル・標準スキーム等）は `.gitignore` の `/.swiftpm/` で一括除外する。
   6. **GitHub Actions の実行コスト配慮と CI 基盤の選定指針**:
      - ドキュメント変更（`**.md`）の除外、PR / `develop` での `cancel-in-progress: true` と `fetch-depth: 1`、配布前の高速プリフライト検証、アーカイブ時の重複 iOS ビルド省略により macOS ランナー消費時間を最小化する。
      - 本プロジェクトは最新 SDK（`iOS 26.0` / `Swift 6.3` / Xcode 27）を使用し開発環境もローカル Mac（Disco）上にあるため、GitHub Actions ホストランナーの Xcode 対応遅延や macOS 課金単価（Linux の10倍）を踏まえると、実運用上は「ローカルの `./scripts/testflight.sh` 直接実行（または Xcode Cloud の併用）」が最も簡潔・低コストであり、GitHub Actions ワークフローはオプションの自動化レイヤーとして位置付ける。

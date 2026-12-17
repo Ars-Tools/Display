@@ -11,8 +11,8 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/verify.sh [options]
 
-Verifies Package.swift / Info.plist / AppIcon integrity, runs unit tests, and checks iOS compilation.
-Never accesses signing credentials or App Store Connect.
+Verifies Package.swift / Info.plist / AppIcon integrity, runs unit tests (swift test),
+and checks unsigned iOS compilation (xcodebuild). Never accesses signing credentials or App Store Connect.
 
 Options:
   --config-only     Verify Package.swift, Info.plist, and AppIcon metadata only
@@ -70,6 +70,8 @@ if not os.path.isfile(pkg_path):
     errors.append("Package.swift is missing.")
 else:
     pkg = open(pkg_path, encoding="utf-8").read()
+    if "#if canImport(AppleProductTypes)" not in pkg:
+        errors.append("Package.swift must guard AppleProductTypes with '#if canImport(AppleProductTypes)' so 'swift test' works.")
     if f'bundleIdentifier: "{expected_bundle_id}"' not in pkg:
         errors.append(f'Package.swift must set bundleIdentifier: "{expected_bundle_id}".')
     if not re.search(r'displayVersion:\s*"[0-9]+(\.[0-9]+){1,2}"', pkg):
@@ -139,55 +141,26 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-build_extra_xcodebuild_flags
-typeset -a EXTRA_FLAGS=("${REPLY_XCODEBUILD_FLAGS[@]}")
-typeset -a SWIFT_FLAGS_SETTING=()
-if [[ -n "${OTHER_SWIFT_FLAGS_OVERRIDE:-}" ]]; then
-  SWIFT_FLAGS_SETTING=("OTHER_SWIFT_FLAGS=${OTHER_SWIFT_FLAGS_OVERRIDE}")
-fi
-
-# Stage an ephemeral .swiftpm with AppTests target so Xcode-managed Package.swift stays untouched.
 if [[ "${SKIP_TESTS}" != "true" ]]; then
-  TEST_WORKSPACE="${WORK_DIR}/DisplayTests.swiftpm"
-  mkdir -p "${TEST_WORKSPACE}/Sources" "${TEST_WORKSPACE}/Tests"
-  cp "${REPO_ROOT}/Info.plist" "${TEST_WORKSPACE}/Info.plist"
-  cp "${REPO_ROOT}/Sources/App.swift" "${TEST_WORKSPACE}/Sources/App.swift"
-  cp "${REPO_ROOT}/Tests/Tests.swift" "${TEST_WORKSPACE}/Tests/Tests.swift"
-
-  python3 - "${REPO_ROOT}/Package.swift" "${TEST_WORKSPACE}/Package.swift" <<'PY'
-import sys
-pkg = open(sys.argv[1], encoding="utf-8").read()
-target_snippet = """        .executableTarget(
-            name: "App",
-            path: "Sources"
-        )"""
-replacement = target_snippet + """,
-        .testTarget(
-            name: "AppTests",
-            dependencies: ["App"],
-            path: "Tests"
-        )"""
-if target_snippet not in pkg:
-    sys.exit("Error: Unexpected targets layout in Package.swift; cannot stage AppTests.")
-open(sys.argv[2], "w", encoding="utf-8").write(pkg.replace(target_snippet, replacement, 1))
-PY
-
-  local_test_action="test"
-  if [[ "${VERIFY_BUILD_FOR_TESTING_ONLY:-false}" == "true" ]]; then
-    local_test_action="build-for-testing"
+  log_info "Running unit tests via swift test..."
+  typeset -a swift_test_args=(--package-path "${REPO_ROOT}")
+  if [[ -n "${SWIFT_TEST_SCRATCH_PATH:-}" ]]; then
+    swift_test_args+=(--scratch-path "${SWIFT_TEST_SCRATCH_PATH}")
   fi
-
-  log_info "Running unit tests (${local_test_action}) on Mac Catalyst..."
-  xcodebuild "${local_test_action}" \
-    -workspace "${TEST_WORKSPACE}" \
-    -scheme Display \
-    -destination "platform=macOS,variant=Mac Catalyst" \
-    "${EXTRA_FLAGS[@]}" \
-    "${SWIFT_FLAGS_SETTING[@]}" \
-    CODE_SIGNING_ALLOWED=NO
+  if [[ -n "${SWIFT_TEST_EXTRA_FLAGS:-}" ]]; then
+    swift_test_args+=(${=SWIFT_TEST_EXTRA_FLAGS})
+  fi
+  swift test "${swift_test_args[@]}"
 fi
 
 if [[ "${SKIP_IOS_BUILD}" != "true" ]]; then
+  build_extra_xcodebuild_flags
+  typeset -a EXTRA_FLAGS=("${REPLY_XCODEBUILD_FLAGS[@]}")
+  typeset -a SWIFT_FLAGS_SETTING=()
+  if [[ -n "${OTHER_SWIFT_FLAGS_OVERRIDE:-}" ]]; then
+    SWIFT_FLAGS_SETTING=("OTHER_SWIFT_FLAGS=${OTHER_SWIFT_FLAGS_OVERRIDE}")
+  fi
+
   WORKSPACE_PATH="$(stage_swiftpm_workspace "${WORK_DIR}")"
   log_info "Verifying unsigned iOS build..."
   xcodebuild build \
