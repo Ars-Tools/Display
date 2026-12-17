@@ -6,6 +6,7 @@
 //
 @preconcurrency import SwiftUI
 @preconcurrency import AVFoundation
+#if canImport(UIKit)
 @main
 struct App: SwiftUI.App {
     @inlinable
@@ -167,9 +168,22 @@ struct Selector: SwiftUI.View {
         }
     }
 }
+#else
+@main
+struct App: SwiftUI.App {
+    var body: some Scene {
+        WindowGroup {
+            EmptyView()
+        }
+    }
+}
+#endif
 @usableFromInline
 @MainActor
 final class Audio {
+#if canImport(UIKit)
+    @usableFromInline
+    typealias Port = AVAudioSession.Port
     @usableFromInline
     let video: AVCaptureDevice
     private var engine: Optional<AVAudioEngine> = .none
@@ -192,13 +206,29 @@ final class Audio {
         video.deviceType == .external
         #endif
     }
+#else
+    @usableFromInline
+    struct Port: Equatable, Sendable {
+        @usableFromInline
+        let rawValue: String
+        @usableFromInline
+        init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+        @usableFromInline static let usbAudio: Self = .init(rawValue: "MicrophoneUSBAudio")
+        @usableFromInline static let builtInMic: Self = .init(rawValue: "MicrophoneBuiltIn")
+        @usableFromInline static let headsetMic: Self = .init(rawValue: "MicrophoneWired")
+        @usableFromInline static let bluetoothHFP: Self = .init(rawValue: "BluetoothHFP")
+        @usableFromInline static let lineIn: Self = .init(rawValue: "LineIn")
+    }
+#endif
     @usableFromInline
     nonisolated static func selectPortIndex(
         isExternalVideo: Bool,
         videoUniqueID: String,
         videoName: String,
         videoManufacturer: String,
-        ports: Array<(uid: String, name: String, type: AVAudioSession.Port)>
+        ports: Array<(uid: String, name: String, type: Port)>
     ) -> Optional<Int> {
         guard isExternalVideo else { return .none }
         let usb = ports.enumerated().filter { $0.element.type == .usbAudio }
@@ -208,7 +238,7 @@ final class Audio {
         } else {
             ""
         }
-        let score = { (port: (uid: String, name: String, type: AVAudioSession.Port)) -> Int in
+        let score = { (port: (uid: String, name: String, type: Port)) -> Int in
             var value = 0
             if !location.isEmpty, port.uid.localizedCaseInsensitiveContains(location) {
                 value += 8
@@ -240,6 +270,7 @@ final class Audio {
         }
         return .none
     }
+#if canImport(UIKit)
     @usableFromInline
     func start() {
         guard !active, Self.isExternal(video) else { return }
@@ -355,7 +386,9 @@ final class Audio {
         try? audioSession.setPreferredInput(.none)
         try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
     }
+#endif
 }
+#if canImport(UIKit)
 @usableFromInline
 struct ViewRepresentable: UIViewRepresentable {
     @usableFromInline
@@ -442,3 +475,4 @@ extension ViewRepresentable.Coordinator {
         audio = .init(video: video)
     }
 }
+#endif
