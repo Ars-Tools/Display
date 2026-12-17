@@ -25,3 +25,12 @@
   - 外部テスター審査（Guideline 5.1.1）を通過できるよう、`.camera` / `.microphone` の `purposeString` にUVC HDMI映像表示・HDMI音声再生用途である旨を具体的に記載する。
   - `Info.plist`（`additionalInfoPlistContentFilePath`）を追加し、`ITSAppUsesNonExemptEncryption = false`（TestFlightアップロード毎の暗号化コンプライアンス確認省略）および `NSCameraUseExternalDeviceType = true`（Mac Catalystでの外部UVCデバイス認識）を設定する。
   - `teamIdentifier` はリポジトリに個人/組織固有IDをハードコードせず、Xcode の Signing 設定または `DEVELOPMENT_TEAM` 引数で注入できる構成とする。
+
+## 4. TestFlight 自動ビルド・自動アップロード構成
+
+- **決定**:
+  - `scripts/testflight.sh` と `.github/workflows/testflight.yml` を追加し、ローカルのワンコマンド実行および GitHub Actions（`develop`/`main` へのコード push・Release・手動実行）から TestFlight への自動アップロードを行える構成とする。
+- **理由と技術的検証結果**:
+  - **`.swiftpm` ワークスペース拡張子制約への対応**: `AppleProductTypes` を使用するパッケージは、実ディレクトリ名が `.swiftpm` で終わらない場合（通常の `git clone` による `Display/` や Git worktree、シンボリックリンクを含む）に `xcodebuild` がワークスペースとして認識しない。そのため GitHub Actions では `actions/checkout` の `path: Display.swiftpm` を指定し、`scripts/testflight.sh` でも非 `.swiftpm` ディレクトリからの実行時は一時 `Display.swiftpm` 実ディレクトリへ自動ステージングする。
+  - **ビルド番号の自動単調増加**: `Package.swift` は Swift Playgrounds により自動再生成されるため手動書き換えを避け、`xcodebuild archive` 実行時に UTC タイムスタンプ（`YYYYMMDDHHMMSS`）を `CURRENT_PROJECT_VERSION` として注入し、`ExportOptions.plist` の `manageAppVersionAndBuildNumber = true` と併用して重複エラーを防止する。
+  - **証明書管理レスの Cloud-Managed 署名**: iOS ビルドでは `.camera` / `.microphone` が `Info.plist` キーのみで追加 Entitlement を要しないため、`archive` 時は `CODE_SIGNING_ALLOWED=NO` とし、`-exportArchive` 時に `signingStyle = automatic` + `-allowProvisioningUpdates`（および CI では App Store Connect API キー `-authenticationKey*`）で Cloud-Managed Distribution 証明書とプロビジョニングプロファイルを自動取得・署名してアップロードする。Mac Catalyst ビルド時は App Sandbox 等の `.xcent` 生成のため `archive` 時から自動署名を有効化する。

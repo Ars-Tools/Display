@@ -1,0 +1,76 @@
+name: Deploy to TestFlight
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+    paths-ignore:
+      - "**.md"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Target platform (ios, maccatalyst, or all)"
+        required: false
+        default: "ios"
+        type: choice
+        options:
+          - ios
+          - maccatalyst
+          - all
+      internal_only:
+        description: "Restrict build to internal TestFlight testers only"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Archive only without uploading to App Store Connect"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    name: Archive & Upload to TestFlight
+    # Set repository variable TESTFLIGHT_RUNNER="self-hosted" if running on a local Mac with Xcode 27+
+    runs-on: ${{ vars.TESTFLIGHT_RUNNER || 'macos-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Display.swiftpm
+        uses: actions/checkout@v4
+        with:
+          path: Display.swiftpm
+
+      - name: Select Xcode
+        if: ${{ vars.XCODE_DEVELOPER_DIR != '' }}
+        run: echo "DEVELOPER_DIR=${{ vars.XCODE_DEVELOPER_DIR }}" >> "$GITHUB_ENV"
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Archive & Upload to TestFlight
+        working-directory: Display.swiftpm
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          ARGS=(--platform "${{ inputs.platform || 'ios' }}")
+          if [[ "${{ inputs.internal_only }}" == "true" ]]; then
+            ARGS+=(--internal-only)
+          fi
+          if [[ "${{ inputs.dry_run }}" == "true" || -z "${APPLE_TEAM_ID}" || -z "${ASC_KEY_ID}" ]]; then
+            if [[ "${{ inputs.dry_run }}" != "true" ]]; then
+              echo "::notice::App Store Connect secrets are not configured yet; running --dry-run archive verification."
+            fi
+            ARGS+=(--dry-run)
+          fi
+          zsh ./scripts/testflight.sh "${ARGS[@]}"
