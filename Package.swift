@@ -30,8 +30,8 @@ let package = Package(
                 .portraitUpsideDown
             ],
             capabilities: [
-                .camera(purposeString: "Audio Input")
-                .microphone(purposeString: "Video Input"),
+                .camera(purposeString: "Video Input"),
+                .microphone(purposeString: "Audio Input")
             ],
             appCategory: .productivity
         )
