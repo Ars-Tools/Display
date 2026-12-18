@@ -35,7 +35,7 @@
      - GitHub Release（`published`、非プレリリース）公開時は、`release` ブランチ上のコミットであることを検証した上で外部テスト準備ビルド（`--mode external-prep`、`testFlightInternalTestingOnly = false`）を App Store Connect に登録する。外部テスターグループ配信・ベータApp審査提出・App Store公開は App Store Connect 上の明示的な手動操作に限定する。
      - 手動実行（`workflow_dispatch` およびローカル `scripts/testflight.sh`）のデフォルトは `dry-run` とし、実配布は `release` ブランチのみ許可する。
   2. **ローカル完結かつ責務分離されたスクリプト構成**:
-     - `scripts/lib.sh`（共通処理）、`scripts/verify.sh`（設定整合性検証・単体テスト・署名なしビルド）、`scripts/archive.sh`（採番・アーカイブ生成・成果物検査）、`scripts/distribute.sh`（ブランチ制約・認証厳格検査・重複防止・署名・アップロード）、`scripts/testflight.sh`（オーケストレータ）に分離し、GitHub Actions はこれらを薄く呼び出すのみとする。
+     - `scripts/lib.sh`（共通処理）、`scripts/verify.sh`（設定整合性検証・シェルスクリプト構文検査・単体テスト・署名なしビルド）、`scripts/archive.sh`（採番・アーカイブ生成・成果物検査）、`scripts/distribute.sh`（ブランチ制約・認証厳格検査・重複防止・署名・アップロード）、`scripts/invite.sh`（App Store Connect API によるテスター招待・再送）、`scripts/testflight.sh`（オーケストレータ）に分離し、GitHub Actions はこれらを薄く呼び出すのみとする。
   3. **認証情報不足時のフェイルファスト**:
      - 配布モード時に `APPLE_TEAM_ID` や App Store Connect 認証情報が未設定・不正な場合、`dry-run` へフォールバックせずビルド前に非ゼロ終了コードで即座に失敗させる。
   4. **決定論的ビルド番号と二重配布防止**:
@@ -46,3 +46,6 @@
   6. **GitHub Actions の実行コスト配慮と CI 基盤の選定指針**:
      - ドキュメント変更（`**.md`）の除外、PR / `develop` での `cancel-in-progress: true` と `fetch-depth: 1`、配布前の高速プリフライト検証、アーカイブ時の重複 iOS ビルド省略により macOS ランナー消費時間を最小化する。
      - 本プロジェクトは最新 SDK（`iOS 26.0` / `Swift 6.3` / Xcode 27）を使用し開発環境もローカル Mac（Disco）上にあるため、GitHub Actions ホストランナーの Xcode 対応遅延や macOS 課金単価（Linux の10倍）を踏まえると、実運用上は「ローカルの `./scripts/testflight.sh` 直接実行（または Xcode Cloud の併用）」が最も簡潔・低コストであり、GitHub Actions ワークフローはオプションの自動化レイヤーとして位置付ける。
+  7. **TestFlight テスター招待の CLI 対応と安全境界（`scripts/invite.sh`）**:
+     - `xcodebuild`（Xcode のサインイン済み Apple ID セッション）はビルドアップロード専用でありテスター管理 API を持たないため、CLI からの TestFlight 招待は App Store Connect REST API（`ASC_KEY_ID` / `ASC_ISSUER_ID` / `.p8` 必須）を用いる `scripts/invite.sh`（および `./scripts/testflight.sh invite`）として実装する。
+     - デフォルトの `--channel auto` では対象メールアドレスが既存の App Store Connect チームユーザー（Account Holder 等）である場合のみ即座に内部テストグループ（`isInternalGroup = true`, `hasAccessToAllBuilds = true`）へ紐付けて `betaTesterInvitations` を送信し、未登録アドレスに対して勝手にチーム権限付与（`userInvitations`）や外部グループ登録を行わず、`--invite-asc-user`（`Display` 限定の `DEVELOPER` 権限付与）または `--channel external` の明示指定を要求する。また外部チャネル指定時も Beta App Review への自動提出は一切行わない。

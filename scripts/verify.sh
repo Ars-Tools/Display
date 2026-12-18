@@ -131,6 +131,11 @@ if errors:
 PY
 log_info "Configuration and asset checks passed."
 
+log_info "Checking shell script syntax..."
+for script_file in "${REPO_ROOT}"/scripts/*.sh; do
+  zsh -n "${script_file}"
+done
+
 if [[ "${CONFIG_ONLY}" == "true" ]]; then
   exit 0
 fi

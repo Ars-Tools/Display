@@ -16,9 +16,10 @@ log_error() {
 }
 
 load_local_env() {
-  if [[ "${LOAD_ENV_LOCAL:-true}" == "true" && -f "${REPO_ROOT}/.env.local" ]]; then
+  local env_file="${ENV_FILE:-${REPO_ROOT}/.env.local}"
+  if [[ "${LOAD_ENV_LOCAL:-true}" == "true" && -f "${env_file}" ]]; then
     set -a
-    source "${REPO_ROOT}/.env.local"
+    source "${env_file}"
     set +a
   fi
 }
