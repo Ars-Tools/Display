@@ -49,3 +49,4 @@
   7. **TestFlight テスター招待の CLI 対応と安全境界（`scripts/invite.sh`）**:
      - `xcodebuild`（Xcode のサインイン済み Apple ID セッション）はビルドアップロード専用でありテスター管理 API を持たないため、CLI からの TestFlight 招待は App Store Connect REST API（`ASC_KEY_ID` / `ASC_ISSUER_ID` / `.p8` 必須）を用いる `scripts/invite.sh`（および `./scripts/testflight.sh invite`）として実装する。
      - デフォルトの `--channel auto` では対象メールアドレスが既存の App Store Connect チームユーザー（Account Holder 等）である場合のみ即座に内部テストグループ（`isInternalGroup = true`, `hasAccessToAllBuilds = true`）へ紐付けて `betaTesterInvitations` を送信し、未登録アドレスに対して勝手にチーム権限付与（`userInvitations`）や外部グループ登録を行わず、`--invite-asc-user`（`Display` 限定の `DEVELOPER` 権限付与）または `--channel external` の明示指定を要求する。また外部チャネル指定時も Beta App Review への自動提出は一切行わない。
+     - ドキュメント・スクリプト・テストコード内に実在の個人メールアドレス（Apple ID 等）を記載することを禁止し、コマンド例等には RFC 2606 予約済みダミードメイン（`tester@example.com` 等）を使用する（`scripts/verify.sh` で自動検査）。

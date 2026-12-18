@@ -124,6 +124,34 @@ else:
             if "hasAlpha: no" not in sips:
                 errors.append("AppIcon must not contain an alpha channel (TestFlight requirement).")
 
+allowed_email_domains = ("example.com", "example.org", "example.net", "users.noreply.github.com")
+email_re = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}))(?![A-Za-z0-9._%+-]|:)")
+try:
+    tracked = subprocess.check_output(
+        ["git", "-C", repo_root, "ls-files", "--cached", "--others", "--exclude-standard"],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    ).splitlines()
+except Exception:
+    tracked = []
+    for root, dirs, files in os.walk(repo_root):
+        dirs[:] = [d for d in dirs if d not in (".git", ".build", "build", "DerivedData", ".swiftpm")]
+        for f in files:
+            if f != ".env.local" and not f.endswith(".p8"):
+                tracked.append(os.path.relpath(os.path.join(root, f), repo_root))
+for rel_path in dict.fromkeys(tracked):
+    full_path = os.path.join(repo_root, rel_path)
+    if not os.path.isfile(full_path) or rel_path.endswith((".png", ".car", ".icns")):
+        continue
+    try:
+        content = open(full_path, encoding="utf-8").read()
+    except UnicodeDecodeError:
+        continue
+    for match in email_re.finditer(content):
+        addr, domain = match.group(1), match.group(2).lower()
+        if domain not in allowed_email_domains and not domain.endswith((".example.com", ".example.org", ".example.net", ".example", ".invalid", ".test")):
+            errors.append(f"{rel_path} contains non-placeholder email address '{addr}' (use an @example.com dummy address instead).")
+
 if errors:
     for err in errors:
         print(f"Error: {err}", file=sys.stderr)
