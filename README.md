@@ -20,7 +20,8 @@ UVC（USB Video Class）対応のHDMIキャプチャデバイスからの映像�
 - `scripts/verify.sh` — 設定整合性検査（`Package.swift` / `Info.plist` / `AppIcon`）・単体テスト実行・署名なし iOS ビルド検証
 - `scripts/archive.sh` — ビルド番号注入・Release `.xcarchive` 生成・生成物メタデータ検査
 - `scripts/distribute.sh` — `release` ブランチ制約・認証情報厳格検証・重複防止・Cloud-Managed 署名・TestFlight アップロード
-- `scripts/testflight.sh` — ローカル／CI 共通の統合オーケストレータ（デフォルトは `--mode dry-run`）
+- `scripts/invite.sh` — App Store Connect API による TestFlight テスター招待・再送（内部／外部グループ管理・審査自動提出なし）
+- `scripts/testflight.sh` — ローカル／CI 共通の統合オーケストレータ（デフォルトは `--mode dry-run`、`invite` サブコマンド対応）
 - `.github/workflows/ci.yml` — Pull Request / `develop` push 用のビルド・単体テスト専用ワークフロー（アップロード禁止）
 - `.github/workflows/testflight.yml` — `release` push / GitHub Release 公開 / 手動実行用のリリースワークフロー
 - `DECISIONS.md` — アーキテクチャおよび設計上の意思決定記録
@@ -74,6 +75,19 @@ EOF
 ./scripts/testflight.sh --mode external-prep --skip-if-exists
 ```
 ※ `develop` 等の非 `release` ブランチや、認証情報が不足・不正な状態では即座にエラー終了し、誤配布や擬似成功を防ぎます。
+
+### 3. ローカルからの TestFlight テスター招待（App Store Connect API キー必須）
+`xcodebuild` 単体にはテスター招待機能がないため、CLI からの招待送信には `.env.local` の `ASC_KEY_ID` / `ASC_ISSUER_ID` / `ASC_KEY_PATH`（または `ASC_KEY_P8`）を使用します：
+```sh
+# 既存の App Store Connect ユーザー（Account Holder 本人等）を内部テストグループへ追加して招待送信
+./scripts/testflight.sh invite --email tester@example.com
+
+# 未登録メールを内部テスターとして招待する場合（先に ASC ユーザー招待 DEVELOPER 権限［Display 限定］を送信）
+./scripts/testflight.sh invite --email tester@example.com --channel internal --invite-asc-user
+
+# 外部テスターグループへ追加して招待（Beta App Review 承認済みビルドが必要・自動審査提出は行わない）
+./scripts/testflight.sh invite --email tester@example.com --channel external
+```
 
 ---
 

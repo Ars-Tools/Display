@@ -10,9 +10,11 @@ load_local_env
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/testflight.sh [options]
+Usage:
+  ./scripts/testflight.sh [options]
+  ./scripts/testflight.sh invite --email <address> [invite-options]
 
-Orchestrates verification, archiving, signing, and TestFlight distribution.
+Orchestrates verification, archiving, signing, TestFlight distribution, and tester invitations.
 Defaults to '--mode dry-run' so accidental execution never uploads to App Store Connect.
 
 Modes (--mode):
@@ -21,19 +23,33 @@ Modes (--mode):
   internal        Verify + archive + sign + upload internal-only build (restricted to 'release' branch)
   external-prep   Verify + archive + sign + upload external-eligible build (restricted to 'release' branch;
                   does NOT auto-submit to External Beta Review or App Store)
+  invite          Send or resend a TestFlight tester invitation via scripts/invite.sh (requires --email)
 
 Options:
-  --mode <dry-run|verify-only|internal|external-prep>  Execution mode (default: dry-run)
+  --mode <dry-run|verify-only|internal|external-prep|invite>
+                                                       Execution mode (default: dry-run)
   --platform <ios|maccatalyst|all>                     Target platform (default: ios)
   --build-number <number>                              Explicit CFBundleVersion override
   --marketing-version <version>                        Explicit CFBundleShortVersionString override
   --skip-tests                                         Skip unit tests during verification
   --skip-if-exists                                     Skip upload cleanly if build number already exists
   --allow-non-release-branch                           Local-only override for branch guard (rejected in CI)
-  --dry-run                                            Alias for --mode dry-run
+  --email <address>                                    Tester email address (for --mode invite)
+  --channel <auto|internal|external>                   Invitation channel (for --mode invite; default: auto)
+  --group <name>                                       Beta Group name (for --mode invite)
+  --first-name <name>                                  Tester first name (for --mode invite)
+  --last-name <name>                                   Tester last name (for --mode invite)
+  --invite-asc-user                                    Send ASC user invite first if needed (for --mode invite)
+  --resend                                             Re-send TestFlight invite email (for --mode invite)
+  --dry-run                                            Alias for --mode dry-run (or read-only preview with --mode invite)
   -h, --help                                           Show this help message
 EOF
 }
+
+if [[ "${1:-}" == "invite" ]]; then
+  shift
+  exec zsh "${SCRIPT_DIR}/invite.sh" "$@"
+fi
 
 MODE="${MODE:-dry-run}"
 PLATFORM="${PLATFORM:-ios}"
@@ -42,6 +58,8 @@ MARKETING_VERSION="${MARKETING_VERSION:-}"
 SKIP_TESTS="false"
 SKIP_IF_EXISTS="false"
 ALLOW_NON_RELEASE_BRANCH="false"
+DRY_RUN_FLAG="false"
+typeset -a INVITE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,7 +68,10 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --dry-run)
-      MODE="dry-run"
+      DRY_RUN_FLAG="true"
+      if [[ "${MODE}" != "invite" ]]; then
+        MODE="dry-run"
+      fi
       shift
       ;;
     --platform)
@@ -77,6 +98,14 @@ while [[ $# -gt 0 ]]; do
       ALLOW_NON_RELEASE_BRANCH="true"
       shift
       ;;
+    --email|--channel|--group|--first-name|--last-name)
+      INVITE_ARGS+=("$1" "${2:?Missing value for $1}")
+      shift 2
+      ;;
+    --invite-asc-user|--resend)
+      INVITE_ARGS+=("$1")
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -97,10 +126,16 @@ case "${MODE}" in
     fi
     exec zsh "${SCRIPT_DIR}/verify.sh" "${verify_args[@]}"
     ;;
+  invite)
+    if [[ "${DRY_RUN_FLAG}" == "true" ]]; then
+      INVITE_ARGS+=(--dry-run)
+    fi
+    exec zsh "${SCRIPT_DIR}/invite.sh" "${INVITE_ARGS[@]}"
+    ;;
   dry-run|internal|external-prep)
     ;;
   *)
-    log_error "Invalid --mode '${MODE}' (expected dry-run, verify-only, internal, or external-prep)."
+    log_error "Invalid --mode '${MODE}' (expected dry-run, verify-only, internal, external-prep, or invite)."
     exit 1
     ;;
 esac
