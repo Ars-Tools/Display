@@ -35,6 +35,9 @@ let package = Package(
             additionalInfoPlistContentFilePath: "Info.plist"
         )
     ],
+    dependencies: [
+        .package(path: "../App.swiftpm")
+    ],
     targets: [
         .executableTarget(
             name: "App",
@@ -50,6 +53,9 @@ let package = Package(
         .iOS("26.0"),
         .macCatalyst("26.0"),
         .macOS("26.0")
+    ],
+    dependencies: [
+        .package(path: "../App.swiftpm")
     ],
     targets: [
         .executableTarget(
